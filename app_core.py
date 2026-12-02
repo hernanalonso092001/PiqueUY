@@ -1,16 +1,20 @@
 ﻿# -*- coding: utf-8 -*-
 """
 PIQUE UY — Guia de Campo Ilustrada & App Nativa Android (Kivy OpenGL + SQLite Offline)
-Diseno editorial nautico-ilustrativo: divertido, visual y formal.
-Incluye ilustraciones locales para las 14 especies de Uruguay (assets/fish/*.jpg).
+Incluye:
+- Mapa Hibrido Real (OpenStreetMap + Satelite Esri con zoom y cache offline + Carta Vectorial)
+- Camara en vivo y Galeria para fotos reales en capturas e Identificador Visual IA (Gemini Vision)
+- 14 ilustraciones locales de peces de Uruguay (assets/fish/*.jpg)
+- Clima, Mareas, Solunar, Regla Digital DINARA y Comunidad
 """
 
 import os
+import threading
+from kivy.clock import Clock
 from kivy.lang import Builder
 from kivy.metrics import dp
 from kivy.properties import StringProperty, NumericProperty
 from kivy.uix.boxlayout import BoxLayout
-from kivy.uix.floatlayout import FloatLayout
 from kivy.uix.modalview import ModalView
 from kivy.uix.button import Button
 from kivy.uix.label import Label
@@ -19,17 +23,18 @@ from kivy.uix.scrollview import ScrollView
 from kivy.uix.widget import Widget
 from kivy.uix.textinput import TextInput
 from kivy.uix.behaviors import ButtonBehavior
-from kivy.graphics import Color, Line, Ellipse, RoundedRectangle, Triangle
+from kivy.graphics import Color, Line, Ellipse, RoundedRectangle
 
 from uruguay_data import OfflineDatabase, FISH_SPECIES
 from ai_engine import BaqueanoAIEngine
+from map_panel import HybridUruguayMapPanel
+from media_tools import open_camera_capture_modal, open_gallery_picker_modal
 
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
 def fish_image_path(species_id):
-    """Devuelve la ruta local de la ilustracion de una especie."""
     candidate = os.path.join(BASE_DIR, "assets", "fish", f"{species_id}.jpg")
     if os.path.exists(candidate):
         return candidate
@@ -37,7 +42,6 @@ def fish_image_path(species_id):
 
 
 def match_species_image_by_name(species_name):
-    """Encuentra la ilustracion correspondiente segun el nombre comun del pez."""
     low = (species_name or "").lower()
     for sp in FISH_SPECIES:
         if sp["name"].lower() in low or low in sp["name"].lower():
@@ -83,13 +87,13 @@ KV_INTERFACE = """
     height: self.minimum_height
     canvas.before:
         Color:
-            rgba: 0.075, 0.137, 0.176, 1  # #13232D Azul Pizarra Calido
+            rgba: 0.075, 0.137, 0.176, 1
         RoundedRectangle:
             pos: self.pos
             size: self.size
             radius: [dp(16)]
         Color:
-            rgba: 0.15, 0.25, 0.31, 1  # Borde nautico suave
+            rgba: 0.15, 0.25, 0.31, 1
         Line:
             rounded_rectangle: (self.x, self.y, self.width, self.height, dp(16))
             width: 1.1
@@ -100,7 +104,7 @@ KV_INTERFACE = """
     spacing: dp(3)
     canvas.before:
         Color:
-            rgba: 0.098, 0.176, 0.227, 1  # #192D3A
+            rgba: 0.098, 0.176, 0.227, 1
         RoundedRectangle:
             pos: self.pos
             size: self.size
@@ -115,7 +119,7 @@ KV_INTERFACE = """
     background_normal: ""
     background_color: (0, 0, 0, 0)
     color: (0.04, 0.08, 0.11, 1) if self.state == "down" else (0.957, 0.945, 0.918, 1)
-    font_size: "12sp"
+    font_size: "11.5sp"
     bold: True
     size_hint_y: None
     height: dp(35)
@@ -132,11 +136,27 @@ KV_INTERFACE = """
             rounded_rectangle: (self.x, self.y, self.width, self.height, dp(12))
             width: 1
 
+<TealActionButton@Button>:
+    background_normal: ""
+    background_color: (0, 0, 0, 0)
+    color: 0.043, 0.082, 0.106, 1
+    font_size: "11.5sp"
+    bold: True
+    size_hint_y: None
+    height: dp(36)
+    canvas.before:
+        Color:
+            rgba: (0.14, 0.70, 0.62, 1) if self.state == "down" else (0.176, 0.831, 0.749, 1)
+        RoundedRectangle:
+            pos: self.pos
+            size: self.size
+            radius: [dp(12)]
+
 <GoldActionButton@Button>:
     background_normal: ""
     background_color: (0, 0, 0, 0)
     color: 0.043, 0.082, 0.106, 1
-    font_size: "12sp"
+    font_size: "11.5sp"
     bold: True
     size_hint_y: None
     height: dp(38)
@@ -159,14 +179,12 @@ KV_INTERFACE = """
     orientation: "vertical"
     canvas.before:
         Color:
-            rgba: 0.043, 0.082, 0.106, 1  # #0B151B Oceano Nocturno
+            rgba: 0.043, 0.082, 0.106, 1
         Rectangle:
             pos: self.pos
             size: self.size
 
-    # =========================================================================
     # CABECERA EDITORIAL CON EMBLEMA ILUSTRADO
-    # =========================================================================
     BoxLayout:
         size_hint_y: None
         height: dp(62)
@@ -216,7 +234,7 @@ KV_INTERFACE = """
         Button:
             text: "PESQUERO"
             size_hint: None, None
-            size: dp(92), dp(34)
+            size: dp(90), dp(34)
             pos_hint: {"center_y": 0.5}
             background_normal: ""
             background_color: 0, 0, 0, 0
@@ -232,26 +250,24 @@ KV_INTERFACE = """
                     size: self.size
                     radius: [dp(11)]
 
-    # =========================================================================
     # GESTOR DE PANTALLAS NATIVAS
-    # =========================================================================
     ScreenManager:
         id: sm
 
         # ---------------------------------------------------------------------
-        # PANTALLA 1: MAPA ILUSTRATIVO OFFLINE + CARRUSEL DE PECES DEL SPOT
+        # PANTALLA 1: MAPA HIBRIDO INTERACTIVO (OSM + SATELITE + CARTA OFFLINE)
         # ---------------------------------------------------------------------
         Screen:
             name: "mapa"
             BoxLayout:
                 orientation: "vertical"
 
-                UruguayIllustratedMapWidget:
+                HybridUruguayMapPanel:
                     id: map_widget
-                    size_hint_y: 0.46
+                    size_hint_y: 0.48
 
                 ScrollView:
-                    size_hint_y: 0.54
+                    size_hint_y: 0.52
                     do_scroll_x: False
                     BoxLayout:
                         orientation: "vertical"
@@ -272,10 +288,9 @@ KV_INTERFACE = """
                                 rounded_rectangle: (self.x, self.y, self.width, self.height, dp(22))
                                 width: 1.1
 
-                        # Encabezado del Spot + Insignia de Pique
                         BoxLayout:
                             size_hint_y: None
-                            height: dp(64)
+                            height: dp(62)
                             spacing: dp(10)
 
                             BoxLayout:
@@ -290,7 +305,7 @@ KV_INTERFACE = """
                                     text_size: self.size
                                 Label:
                                     text: root.current_spot_name
-                                    font_size: "16sp"
+                                    font_size: "15.5sp"
                                     bold: True
                                     color: 0.957, 0.945, 0.918, 1
                                     halign: "left"
@@ -298,16 +313,15 @@ KV_INTERFACE = """
                                     shorten: True
                                 Label:
                                     text: root.current_spot_coords
-                                    font_size: "11sp"
+                                    font_size: "10.5sp"
                                     color: 0.62, 0.73, 0.78, 1
                                     halign: "left"
                                     text_size: self.size
 
-                            # Medalla de Fish Score
                             BoxLayout:
                                 orientation: "vertical"
                                 size_hint: None, None
-                                size: dp(76), dp(60)
+                                size: dp(74), dp(58)
                                 padding: dp(4)
                                 canvas.before:
                                     Color:
@@ -318,19 +332,18 @@ KV_INTERFACE = """
                                         radius: [dp(14)]
                                 Label:
                                     text: str(root.current_fish_score)
-                                    font_size: "23sp"
+                                    font_size: "22sp"
                                     bold: True
                                     color: 0.043, 0.082, 0.106, 1
                                 Label:
                                     text: "PIQUE HOY"
-                                    font_size: "9sp"
+                                    font_size: "8.5sp"
                                     bold: True
                                     color: 0.043, 0.082, 0.106, 1
 
-                        # 3 tarjetas de telemetria rapida
                         BoxLayout:
                             size_hint_y: None
-                            height: dp(52)
+                            height: dp(50)
                             spacing: dp(6)
 
                             SoftSubCard:
@@ -355,11 +368,10 @@ KV_INTERFACE = """
                                     color: 0.961, 0.722, 0.180, 1
                                     halign: "center"
 
-                        # Carrusel Ilustrativo de Peces que Pican en esta Zona
                         BoxLayout:
                             orientation: "vertical"
                             size_hint_y: None
-                            height: dp(148)
+                            height: dp(146)
                             spacing: dp(4)
 
                             Label:
@@ -382,7 +394,6 @@ KV_INTERFACE = """
                                     size_hint_x: None
                                     width: self.minimum_width
 
-                        # Reporte de la barra local
                         EditorialCard:
                             Label:
                                 text: "[color=2dd4bf][b]PARTE DE LA BARRA LOCAL[/b][/color]"
@@ -416,7 +427,7 @@ KV_INTERFACE = """
                                 text: root.offline_pack_status
                                 on_release: root.download_current_spot_pack()
                             GoldActionButton:
-                                text: "+ CLAVAR PIQUE GPS"
+                                text: "+ SUBIR PIQUE CON FOTO"
                                 on_release: root.open_new_catch_modal()
 
         # ---------------------------------------------------------------------
@@ -433,7 +444,6 @@ KV_INTERFACE = """
                     size_hint_y: None
                     height: self.minimum_height
 
-                    # Resumen visual del dia de pesca
                     EditorialCard:
                         BoxLayout:
                             size_hint_y: None
@@ -482,7 +492,6 @@ KV_INTERFACE = """
                                     font_size: "10sp"
                                     halign: "center"
 
-                    # Grafico Ilustrativo de Mareas (Barras OpenGL)
                     EditorialCard:
                         Label:
                             text: "[color=2dd4bf][b]CURVA DE MAREAS Y REPUNTE (24 HS)[/b][/color]"
@@ -504,7 +513,6 @@ KV_INTERFACE = """
                             size_hint_y: None
                             height: dp(105)
 
-                    # Regla Digital DINARA Ilustrada (con foto del pez seleccionado)
                     EditorialCard:
                         Label:
                             text: "[color=f5b82e][b]REGLA DIGITAL DINARA / CARU[/b][/color]"
@@ -577,7 +585,7 @@ KV_INTERFACE = """
                             on_value: root.update_dinara_ruler(self.value)
 
         # ---------------------------------------------------------------------
-        # PANTALLA 3: COACH IA "EL BAQUEANO" + ESCANER CON ILUSTRACIONES
+        # PANTALLA 3: ESCANER CON CAMARA/GALERIA REAL + EL BAQUEANO IA
         # ---------------------------------------------------------------------
         Screen:
             name: "ia"
@@ -588,36 +596,58 @@ KV_INTERFACE = """
 
                 EditorialCard:
                     Label:
-                        text: "[color=f5b82e][b]ESCANER DE ESPECIES & EL BAQUEANO IA[/b][/color]"
+                        text: "[color=f5b82e][b]ESCANER VISUAL IA & EL BAQUEANO[/b][/color]"
                         markup: True
                         font_size: "12sp"
                         size_hint_y: None
-                        height: dp(20)
+                        height: dp(22)
                         halign: "left"
                         text_size: self.size
+
                     Label:
-                        text: "Toca una especie para analizar su ficha biometrica y veda DINARA, o consultale al Baqueano que linea armar hoy:"
+                        text: "Saca una foto con la camara o elegi una de tu galeria para identificar el pez y su veda DINARA:"
                         font_size: "11sp"
                         color: 0.72, 0.81, 0.86, 1
                         size_hint_y: None
                         height: self.texture_size[1] + dp(2)
                         text_size: self.width, None
 
+                    # Botones reales de Camara y Galeria
                     BoxLayout:
                         size_hint_y: None
-                        height: dp(34)
-                        spacing: dp(6)
+                        height: dp(38)
+                        spacing: dp(8)
+                        GoldActionButton:
+                            text: "SACAR FOTO (CAMARA)"
+                            on_release: root.scan_with_camera()
+                        TealActionButton:
+                            text: "ELEGIR DE GALERIA"
+                            on_release: root.scan_with_gallery()
+
+                    # Muestras rapidas offline
+                    BoxLayout:
+                        size_hint_y: None
+                        height: dp(30)
+                        spacing: dp(5)
                         PillButton:
                             text: "Corvina"
+                            height: dp(28)
+                            font_size: "10sp"
                             on_release: root.scan_species_demo("corvina_rubia")
                         PillButton:
                             text: "Tornasol"
+                            height: dp(28)
+                            font_size: "10sp"
                             on_release: root.scan_species_demo("tararira_tornasol")
                         PillButton:
                             text: "Dorado"
+                            height: dp(28)
+                            font_size: "10sp"
                             on_release: root.scan_species_demo("dorado")
                         PillButton:
                             text: "Lenguado"
+                            height: dp(28)
+                            font_size: "10sp"
                             on_release: root.scan_species_demo("lenguado")
 
                 ScrollView:
@@ -625,12 +655,13 @@ KV_INTERFACE = """
                     EditorialCard:
                         BoxLayout:
                             size_hint_y: None
-                            height: dp(86)
+                            height: dp(90)
                             spacing: dp(10)
                             Image:
+                                id: ai_preview_img
                                 source: root.ai_featured_image
                                 size_hint: None, None
-                                size: dp(82), dp(82)
+                                size: dp(86), dp(86)
                                 allow_stretch: True
                                 keep_ratio: True
                             BoxLayout:
@@ -638,7 +669,7 @@ KV_INTERFACE = """
                                 Label:
                                     text: root.ai_featured_title
                                     markup: True
-                                    font_size: "14sp"
+                                    font_size: "13.5sp"
                                     halign: "left"
                                     text_size: self.size
                                 Label:
@@ -660,17 +691,6 @@ KV_INTERFACE = """
 
                 BoxLayout:
                     size_hint_y: None
-                    height: dp(34)
-                    spacing: dp(6)
-                    PillButton:
-                        text: "Que linea pongo hoy?"
-                        on_release: root.ask_baqueano("Que linea, plomo y carnada uso hoy en este pesquero?")
-                    PillButton:
-                        text: "Encarne Corvina Negra"
-                        on_release: root.ask_baqueano("Como encarno el cangrejo para la Corvina Negra?")
-
-                BoxLayout:
-                    size_hint_y: None
                     height: dp(42)
                     spacing: dp(6)
                     TextInput:
@@ -685,7 +705,7 @@ KV_INTERFACE = """
                     GoldActionButton:
                         text: "ENVIAR"
                         size_hint_x: None
-                        width: dp(84)
+                        width: dp(82)
                         height: dp(42)
                         on_release: root.submit_ai_question()
 
@@ -739,7 +759,7 @@ KV_INTERFACE = """
                         height: self.minimum_height
 
         # ---------------------------------------------------------------------
-        # PANTALLA 5: COMUNIDAD URUGUAYA + PODIO DE BATALLA EN VIVO
+        # PANTALLA 5: COMUNIDAD URUGUAYA + PODIO + CAPTURAS CON FOTOS REALES
         # ---------------------------------------------------------------------
         Screen:
             name: "comunidad"
@@ -748,7 +768,6 @@ KV_INTERFACE = """
                 padding: dp(12)
                 spacing: dp(8)
 
-                # Podio de Batalla en Vivo
                 EditorialCard:
                     Label:
                         text: "[color=f5b82e][b]TORNEO DE FIN DE SEMANA - SALA #UY-884[/b][/color]"
@@ -793,9 +812,9 @@ KV_INTERFACE = """
                         halign: "left"
                         text_size: self.size
                     GoldActionButton:
-                        text: "+ SUBIR PIQUE"
+                        text: "+ SUBIR CON FOTO"
                         size_hint_x: None
-                        width: dp(122)
+                        width: dp(136)
                         on_release: root.open_new_catch_modal()
 
                 ScrollView:
@@ -807,9 +826,7 @@ KV_INTERFACE = """
                         size_hint_y: None
                         height: self.minimum_height
 
-    # =========================================================================
     # BARRA DE NAVEGACION INFERIOR EDITORIAL (5 SECCIONES)
-    # =========================================================================
     BoxLayout:
         size_hint_y: None
         height: dp(62)
@@ -836,7 +853,7 @@ KV_INTERFACE = """
             on_release: sm.current = "clima"
 
         Button:
-            text: "COACH IA"
+            text: "CAM / IA"
             background_normal: ""
             background_color: 0, 0, 0, 0
             color: 0.043, 0.082, 0.106, 1
@@ -862,12 +879,10 @@ KV_INTERFACE = """
 
 
 class ClickableFishCard(ButtonBehavior, BoxLayout):
-    """Tarjeta ilustrativa tocable para el carrusel y la enciclopedia."""
     pass
 
 
 class MoonPhaseIllustration(Widget):
-    """Ilustracion vectorial de la fase lunar (Cuarto Creciente) con estrellas."""
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.bind(pos=self._redraw, size=self._redraw)
@@ -879,23 +894,18 @@ class MoonPhaseIllustration(Widget):
         cx, cy = self.center_x, self.center_y
         r = min(self.width, self.height) * 0.42
         with self.canvas:
-            # Circulo nocturno de fondo
             Color(0.05, 0.10, 0.14, 1)
             Ellipse(pos=(cx - r * 1.15, cy - r * 1.15), size=(r * 2.3, r * 2.3))
-            # Luna dorada
             Color(0.961, 0.722, 0.180, 1)
             Ellipse(pos=(cx - r, cy - r), size=(r * 2, r * 2))
-            # Sombra lunar para efecto creciente
             Color(0.05, 0.10, 0.14, 1)
             Ellipse(pos=(cx - r * 1.25, cy - r * 0.9), size=(r * 1.6, r * 1.85))
-            # Pequeñas estrellas decorativas
             Color(0.176, 0.831, 0.749, 0.9)
             Ellipse(pos=(self.x + dp(6), self.top - dp(12)), size=(dp(3), dp(3)))
             Ellipse(pos=(self.right - dp(10), self.y + dp(8)), size=(dp(2.5), dp(2.5)))
 
 
 class TideBarChartWidget(Widget):
-    """Grafico ilustrativo de barras para la evolucion de mareas 24h."""
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.heights = [0.7, 1.35, 0.6, 0.5, 1.25, 1.65, 1.0, 0.42, 0.9]
@@ -936,7 +946,6 @@ class TideBarChartWidget(Widget):
             for idx, val in enumerate(self.heights):
                 bh = max(dp(10), (val / max_h) * max_bar_h)
                 bx = self.x + pad_x + idx * slot_w + (slot_w - bar_w) / 2.0
-                # Pico de marea en dorado, resto en turquesa agua
                 if val >= max_h * 0.92:
                     Color(0.961, 0.722, 0.180, 1)
                 else:
@@ -945,186 +954,14 @@ class TideBarChartWidget(Widget):
 
         for idx, lbl_txt in enumerate(self.labels):
             lx = self.x + pad_x + idx * slot_w
-            l = Label(
+            self.add_widget(Label(
                 text=lbl_txt,
                 font_size="9sp",
                 color=(0.65, 0.76, 0.82, 1),
                 size_hint=(None, None),
                 size=(slot_w, dp(16)),
                 pos=(lx, self.y + dp(2)),
-            )
-            self.add_widget(l)
-
-
-class UruguayIllustratedMapWidget(FloatLayout):
-    """
-    Mapa ilustrativo editorial de Uruguay en OpenGL (100% offline):
-    - Fondo oceanico con curvas de oleaje
-    - Territorio de Uruguay estilizado + Rio Uruguay + Rio Negro + Rio de la Plata
-    - Rosa de los vientos nautica
-    - Pines tipo boya con el Fish Score
-    """
-
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
-        self.spots = []
-        self.selected_spot_id = "mvd-escollera"
-        self.on_spot_selected = None
-        self.bind(pos=self.redraw_map, size=self.redraw_map)
-
-    def set_spots(self, spots, selected_id, callback):
-        self.spots = spots
-        self.selected_spot_id = selected_id
-        self.on_spot_selected = callback
-        self.redraw_map()
-
-    def redraw_map(self, *args):
-        self.canvas.before.clear()
-        self.clear_widgets()
-
-        if self.width <= 10 or self.height <= 10:
-            return
-
-        with self.canvas.before:
-            # Fondo oceano profundo editorial
-            Color(0.047, 0.105, 0.145, 1)
-            RoundedRectangle(pos=self.pos, size=self.size)
-
-            # Lineas sutiles de latitud/longitud
-            Color(0.12, 0.24, 0.31, 0.45)
-            for i in range(1, 6):
-                gx = self.x + (self.width / 6.0) * i
-                Line(points=[gx, self.y, gx, self.top], width=1)
-            for j in range(1, 5):
-                gy = self.y + (self.height / 5.0) * j
-                Line(points=[self.x, gy, self.right, gy], width=1)
-
-            # Territorio ilustrativo simplificado de Uruguay (triangulacion suave)
-            def pt(nx, ny):
-                return (self.x + nx * self.width, self.y + ny * self.height)
-
-            # Masa terrestre verde-oliva nautico (poligono compuesto con triangulos)
-            Color(0.11, 0.21, 0.20, 0.92)
-            center = pt(0.50, 0.56)
-            uy_border = [
-                pt(0.20, 0.87),  # Artigas
-                pt(0.45, 0.88),  # Rivera
-                pt(0.74, 0.72),  # Cerro Largo
-                pt(0.89, 0.45),  # Chuy
-                pt(0.81, 0.27),  # La Paloma
-                pt(0.67, 0.16),  # Punta del Este
-                pt(0.49, 0.14),  # Montevideo
-                pt(0.33, 0.22),  # Kiyu
-                pt(0.25, 0.28),  # Colonia
-                pt(0.21, 0.42),  # Fray Bentos
-                pt(0.20, 0.60),  # Paysandu
-                pt(0.19, 0.75),  # Salto
-            ]
-            for idx in range(len(uy_border)):
-                p1 = uy_border[idx]
-                p2 = uy_border[(idx + 1) % len(uy_border)]
-                Triangle(points=[center[0], center[1], p1[0], p1[1], p2[0], p2[1]])
-
-            # Contorno del territorio
-            border_flat = []
-            for p in uy_border + [uy_border[0]]:
-                border_flat.extend([p[0], p[1]])
-            Color(0.23, 0.42, 0.38, 0.9)
-            Line(points=border_flat, width=dp(1.4))
-
-            # Linea destacada de costa pesquera (Rio Uruguay + Plata + Atlantico)
-            coast_pts = [
-                pt(0.19, 0.86), pt(0.19, 0.74), pt(0.20, 0.56), pt(0.21, 0.40),
-                pt(0.26, 0.27), pt(0.34, 0.21), pt(0.42, 0.17), pt(0.49, 0.14),
-                pt(0.67, 0.16), pt(0.81, 0.27), pt(0.89, 0.44)
-            ]
-            c_flat = []
-            for p in coast_pts:
-                c_flat.extend([p[0], p[1]])
-            Color(0.176, 0.831, 0.749, 0.9)
-            Line(points=c_flat, width=dp(2.6))
-
-            # Rio Negro cruzando el pais
-            rn_pts = [pt(0.21, 0.40), pt(0.35, 0.46), pt(0.47, 0.51), pt(0.66, 0.60)]
-            rn_flat = []
-            for p in rn_pts:
-                rn_flat.extend([p[0], p[1]])
-            Color(0.38, 0.78, 0.98, 0.85)
-            Line(points=rn_flat, width=dp(2.2))
-
-            # Rosa de los vientos decorativa arriba a la derecha
-            rx, ry = self.right - dp(32), self.top - dp(32)
-            rr = dp(16)
-            Color(0.961, 0.722, 0.180, 0.75)
-            Line(circle=(rx, ry, rr), width=1.1)
-            Line(points=[rx, ry - rr - dp(4), rx, ry + rr + dp(4)], width=1.1)
-            Line(points=[rx - rr - dp(4), ry, rx + rr + dp(4), ry], width=1.1)
-            Triangle(points=[rx, ry + rr + dp(2), rx - dp(4), ry + dp(2), rx + dp(4), ry + dp(2)])
-
-        # Etiqueta discreta "N" en la brujula y titulo cartografico
-        self.add_widget(Label(
-            text="N",
-            font_size="9sp",
-            bold=True,
-            color=(0.961, 0.722, 0.180, 1),
-            size_hint=(None, None),
-            size=(dp(16), dp(14)),
-            pos=(self.right - dp(40), self.top - dp(15)),
-        ))
-        self.add_widget(Label(
-            text="CARTA NAUTICA OFFLINE · URUGUAY",
-            font_size="9.5sp",
-            bold=True,
-            color=(0.176, 0.831, 0.749, 0.9),
-            size_hint=(None, None),
-            size=(dp(210), dp(18)),
-            pos=(self.x + dp(10), self.top - dp(24)),
-            halign="left",
-            text_size=(dp(210), dp(18)),
-        ))
-
-        coord_positions = {
-            "sal-salto-grande": (0.19, 0.73),
-            "rne-andresito": (0.47, 0.52),
-            "sjo-kiyu": (0.31, 0.25),
-            "can-santa-lucia": (0.41, 0.21),
-            "mvd-escollera": (0.50, 0.12),
-            "mal-la-barra": (0.68, 0.15),
-            "roc-la-paloma": (0.82, 0.28),
-        }
-
-        for sp in self.spots:
-            nx, ny = coord_positions.get(sp["id"], (0.5, 0.5))
-            px = self.x + nx * self.width
-            py = self.y + ny * self.height
-            is_sel = sp["id"] == self.selected_spot_id
-
-            btn = Button(
-                text=f"{sp['fish_score']} · {sp['department'].split('/')[0].strip()[:6]}",
-                size_hint=(None, None),
-                size=(dp(90), dp(28)),
-                pos=(px - dp(45), py - dp(14)),
-                background_normal="",
-                background_color=(0, 0, 0, 0),
-                color=(0.043, 0.082, 0.106, 1) if is_sel else (0.957, 0.945, 0.918, 1),
-                font_size="10sp",
-                bold=True,
-            )
-
-            with btn.canvas.before:
-                if is_sel:
-                    Color(0.961, 0.722, 0.180, 0.28)
-                    Ellipse(pos=(btn.x - dp(6), btn.y - dp(6)), size=(btn.width + dp(12), btn.height + dp(12)))
-                    Color(0.961, 0.722, 0.180, 1)
-                else:
-                    Color(0.075, 0.137, 0.176, 0.96)
-                RoundedRectangle(pos=btn.pos, size=btn.size, radius=[dp(11)])
-                Color(0.957, 0.945, 0.918, 1) if is_sel else Color(0.176, 0.831, 0.749, 0.85)
-                Line(rounded_rectangle=(btn.x, btn.y, btn.width, btn.height, dp(11)), width=1.2)
-
-            spot_ref = sp
-            btn.bind(on_release=lambda inst, s=spot_ref: self.on_spot_selected(s) if self.on_spot_selected else None)
-            self.add_widget(btn)
+            ))
 
 
 class RootLayout(BoxLayout):
@@ -1148,19 +985,25 @@ class RootLayout(BoxLayout):
     current_moon_phase = StringProperty("")
     offline_pack_status = StringProperty("CARTA OFFLINE OK")
 
-    # Regla DINARA ilustrada
     ruler_fish_image = StringProperty("")
     ruler_fish_title = StringProperty("")
     dinara_ruler_result = StringProperty("")
 
-    # Coach IA con ilustracion destacada
     ai_featured_image = StringProperty("")
     ai_featured_title = StringProperty("")
     ai_featured_subtitle = StringProperty("")
     ai_response_text = StringProperty("")
 
     def __init__(self, db_dir=None, **kwargs):
-        # Inicializamos datos ANTES de super().__init__ porque Kivy dispara on_kv_post adentro de super().__init__
+        self.user_dir = db_dir or BASE_DIR
+        self.photos_dir = os.path.join(self.user_dir, "photos")
+        self.map_cache_dir = os.path.join(self.user_dir, "map_cache")
+        try:
+            os.makedirs(self.photos_dir, exist_ok=True)
+            os.makedirs(self.map_cache_dir, exist_ok=True)
+        except Exception:
+            pass
+
         self.db = OfflineDatabase(db_dir=db_dir)
         self.ai = BaqueanoAIEngine()
         self.spots = self.db.get_spots()
@@ -1168,6 +1011,7 @@ class RootLayout(BoxLayout):
         self.active_fish_filter = "ALL"
         self.active_fish_query = ""
         self.ruler_species = FISH_SPECIES[0]
+        self._map_initialized = False
         super().__init__(**kwargs)
 
     def on_kv_post(self, base_widget):
@@ -1206,12 +1050,19 @@ class RootLayout(BoxLayout):
         self.current_moon_phase = spot_dict["moon_phase"]
 
         if spot_dict["downloaded"]:
-            self.offline_pack_status = f"OFFLINE OK ({spot_dict['offline_pack_mb']} MB)"
+            self.offline_pack_status = f"CACHE OFFLINE ({spot_dict['offline_pack_mb']} MB)"
         else:
-            self.offline_pack_status = f"BAJAR CARTA ({spot_dict['offline_pack_mb']} MB)"
+            self.offline_pack_status = f"GUARDAR SPOT ({spot_dict['offline_pack_mb']} MB)"
 
         if "map_widget" in self.ids:
-            self.ids.map_widget.set_spots(self.spots, spot_dict["id"], self.select_spot)
+            if not self._map_initialized:
+                self._map_initialized = True
+                self.ids.map_widget.configure(
+                    self.spots, spot_dict, self.select_spot, cache_dir=self.map_cache_dir
+                )
+            else:
+                self.ids.map_widget.update_selected_spot(spot_dict)
+
         if "tide_chart" in self.ids:
             self.ids.tide_chart.set_spot_tides(spot_dict["id"])
         self._populate_spot_fish_carousel()
@@ -1231,15 +1082,10 @@ class RootLayout(BoxLayout):
             card = ClickableFishCard(
                 orientation="vertical",
                 size_hint=(None, None),
-                size=(dp(108), dp(122)),
+                size=(dp(106), dp(120)),
                 padding=dp(6),
                 spacing=dp(3),
             )
-            with card.canvas.before:
-                Color(0.075, 0.137, 0.176, 1)
-                RoundedRectangle(pos=card.pos, size=card.size, radius=[dp(14)])
-                Color(0.18, 0.30, 0.37, 1)
-                Line(rounded_rectangle=(card.x, card.y, card.width, card.height, dp(14)), width=1)
 
             def _sync_bg(inst, val):
                 inst.canvas.before.clear()
@@ -1265,7 +1111,7 @@ class RootLayout(BoxLayout):
                 size_hint_y=0.19,
                 shorten=True,
                 halign="center",
-                text_size=(dp(96), None),
+                text_size=(dp(94), None),
             )
             size_lbl = Label(
                 text=f"Min {sp['min_cm']} cm",
@@ -1315,12 +1161,44 @@ class RootLayout(BoxLayout):
                 f"Devolvelo al agua con manos mojadas para cuidar el recurso."
             )
 
+    # --- CAMARA, GALERIA E IDENTIFICADOR VISUAL CON IA ---
+
+    def scan_with_camera(self):
+        open_camera_capture_modal(self.photos_dir, self._run_visual_ai_on_photo)
+
+    def scan_with_gallery(self):
+        open_gallery_picker_modal(self.photos_dir, self._run_visual_ai_on_photo)
+
+    def _run_visual_ai_on_photo(self, photo_path):
+        self.ai_featured_image = photo_path
+        if "ai_preview_img" in self.ids:
+            try:
+                self.ids.ai_preview_img.reload()
+            except Exception:
+                pass
+        self.ai_featured_title = "[color=2dd4bf][b]ANALIZANDO FOTO CON IA...[/b][/color]"
+        self.ai_featured_subtitle = os.path.basename(photo_path)
+        self.ai_response_text = "Procesando imagen de captura y verificando normativa DINARA / CARU..."
+
+        spot_copy = dict(self.selected_spot)
+
+        def _worker():
+            title, sub, txt = self.ai.analyze_fish_photo(photo_path, spot_copy)
+            Clock.schedule_once(lambda dt: self._apply_visual_ai_result(title, sub, txt), 0)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _apply_visual_ai_result(self, title, sub, txt):
+        self.ai_featured_title = f"[color=f5b82e][b]{title}[/b][/color]"
+        self.ai_featured_subtitle = sub
+        self.ai_response_text = txt
+
     def scan_species_demo(self, species_id):
         for sp in FISH_SPECIES:
             if sp["id"] == species_id:
                 self.ai_featured_image = fish_image_path(sp["id"])
-                self.ai_featured_title = f"[color=2dd4bf][b]ESCANEO BIOMETRICO: {sp['name']}[/b][/color]"
-                self.ai_featured_subtitle = f"{sp['scientific']}  |  Talla Minima: {sp['min_cm']} cm"
+                self.ai_featured_title = f"[color=2dd4bf][b]FICHA RAPIDA: {sp['name']}[/b][/color]"
+                self.ai_featured_subtitle = f"{sp['scientific']}  |  Minimo: {sp['min_cm']} cm"
                 self.ai_response_text = (
                     f"[color=f5b82e][b]Estado de Veda:[/b][/color] {sp['veda']}\n\n"
                     f"[color=2dd4bf][b]Como reconocerlo:[/b][/color] {sp['id_tips']}\n\n"
@@ -1330,7 +1208,18 @@ class RootLayout(BoxLayout):
                 return
 
     def ask_baqueano(self, prompt_text):
-        ans = self.ai.ask_tactical_coach(prompt_text, self.selected_spot)
+        self.ai_featured_title = "[color=f5b82e][b]CONSULTANDO AL BAQUEANO...[/b][/color]"
+        self.ai_featured_subtitle = f"Spot: {self.selected_spot['name']}"
+        self.ai_response_text = "Analizando viento, barometro y marea..."
+        spot_copy = dict(self.selected_spot)
+
+        def _worker():
+            ans = self.ai.ask_tactical_coach(prompt_text, spot_copy)
+            Clock.schedule_once(lambda dt: self._apply_coach_answer(ans), 0)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _apply_coach_answer(self, ans):
         self.ai_featured_title = "[color=f5b82e][b]CONSEJO DEL BAQUEANO IA[/b][/color]"
         self.ai_featured_subtitle = f"Spot: {self.selected_spot['name']}"
         self.ai_response_text = ans
@@ -1341,6 +1230,8 @@ class RootLayout(BoxLayout):
             return
         self.ids.ai_input.text = ""
         self.ask_baqueano(txt)
+
+    # --- ENCICLOPEDIA ---
 
     def on_search_species(self, text):
         self.active_fish_query = (text or "").strip().lower()
@@ -1445,7 +1336,6 @@ class RootLayout(BoxLayout):
             container.add_widget(card)
 
     def open_fish_detail_modal(self, sp):
-        """Modal editorial ilustrado con la foto grande y todos los datos del pez."""
         modal = ModalView(size_hint=(0.94, 0.84), background_color=(0, 0, 0, 0.82))
         outer = BoxLayout(orientation="vertical", padding=dp(14), spacing=dp(8))
 
@@ -1459,16 +1349,13 @@ class RootLayout(BoxLayout):
 
         outer.bind(pos=_bg, size=_bg)
 
-        # Cabecera con foto grande del pez
-        img = Image(
+        outer.add_widget(Image(
             source=fish_image_path(sp["id"]),
             size_hint_y=None,
             height=dp(165),
             allow_stretch=True,
             keep_ratio=True,
-        )
-        outer.add_widget(img)
-
+        ))
         outer.add_widget(Label(
             text=f"[color=f4f1ea][b]{sp['name']}[/b][/color]\n[i][color=88a2b0]{sp['scientific']}  |  {sp['water']}[/color][/i]",
             markup=True,
@@ -1520,6 +1407,8 @@ class RootLayout(BoxLayout):
         modal.add_widget(outer)
         modal.open()
 
+    # --- COMUNIDAD CON FOTOS REALES ---
+
     def refresh_community_feed(self):
         if "community_list" not in self.ids:
             return
@@ -1545,19 +1434,23 @@ class RootLayout(BoxLayout):
 
             card.bind(pos=_bg, size=_bg)
 
-            # Fila superior: Foto del pez + datos del pescador
-            top_row = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(68), spacing=dp(10))
+            user_photo = c.get("photo_path") or ""
+            has_real_photo = bool(user_photo and os.path.isfile(user_photo))
+            img_source = user_photo if has_real_photo else match_species_image_by_name(c["species"])
+
+            top_row = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(72), spacing=dp(10))
             fish_img = Image(
-                source=match_species_image_by_name(c["species"]),
+                source=img_source,
                 size_hint=(None, None),
-                size=(dp(64), dp(64)),
+                size=(dp(68), dp(68)),
                 allow_stretch=True,
                 keep_ratio=True,
             )
             rel_tag = "[color=2dd4bf]DEVUELTO[/color]" if c["released"] else "[color=f5b82e]TALLA LEGAL[/color]"
+            photo_badge = "  [color=f5b82e][FOTO REAL][/color]" if has_real_photo else ""
             meta = Label(
                 text=(
-                    f"[b]{c['fisher']}[/b]  [size=10sp][color=88a2b0]{c['time_ago']}[/color][/size]\n"
+                    f"[b]{c['fisher']}[/b]  [size=10sp][color=88a2b0]{c['time_ago']}[/color][/size]{photo_badge}\n"
                     f"[color=f5b82e][b]{c['species']} - {c['weight_kg']} kg ({c['length_cm']} cm)[/b][/color]\n"
                     f"[size=11sp]{c['spot_name']}  |  {rel_tag}[/size]"
                 ),
@@ -1571,7 +1464,16 @@ class RootLayout(BoxLayout):
             top_row.add_widget(meta)
             card.add_widget(top_row)
 
-            # Comentario + carnada
+            # Si el usuario subio una foto real, mostrarla tambien en formato grande tipo post
+            if has_real_photo:
+                card.add_widget(Image(
+                    source=user_photo,
+                    size_hint_y=None,
+                    height=dp(160),
+                    allow_stretch=True,
+                    keep_ratio=True,
+                ))
+
             cmt = Label(
                 text=f"\"{c['comment']}\"\n[color=2dd4bf]Carnada:[/color] {c['bait']}",
                 markup=True,
@@ -1585,7 +1487,6 @@ class RootLayout(BoxLayout):
             )
             card.add_widget(cmt)
 
-            # Fila inferior interactiva de Aplauso (+1)
             foot = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(30))
             like_btn = Button(
                 text=f"APLAUDIR CAPTURA ({c['likes']})",
@@ -1653,7 +1554,7 @@ class RootLayout(BoxLayout):
         modal.open()
 
     def open_new_catch_modal(self):
-        modal = ModalView(size_hint=(0.92, 0.66), background_color=(0, 0, 0, 0.84))
+        modal = ModalView(size_hint=(0.94, 0.80), background_color=(0, 0, 0, 0.86))
         box = BoxLayout(orientation="vertical", padding=dp(14), spacing=dp(8))
 
         def _bg(inst, val):
@@ -1665,12 +1566,66 @@ class RootLayout(BoxLayout):
         box.bind(pos=_bg, size=_bg)
 
         box.add_widget(Label(
-            text="[color=f5b82e][b]REGISTRAR NUEVO PIQUE[/b][/color]",
+            text="[color=f5b82e][b]SUBIR NUEVO PIQUE CON FOTO[/b][/color]",
             markup=True,
             font_size="14sp",
             size_hint_y=None,
             height=dp(26),
         ))
+
+        photo_state = {"path": ""}
+        preview_row = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(68), spacing=dp(8))
+        preview_img = Image(
+            source=fish_image_path("corvina_rubia"),
+            size_hint=(None, None),
+            size=(dp(64), dp(64)),
+            allow_stretch=True,
+            keep_ratio=True,
+        )
+        photo_btns = BoxLayout(orientation="vertical", spacing=dp(4))
+        photo_status = Label(
+            text="Adjunta una foto real (opcional)",
+            font_size="10.5sp",
+            color=(0.75, 0.84, 0.88, 1),
+            size_hint_y=None,
+            height=dp(18),
+            halign="left",
+        )
+        photo_status.bind(width=lambda i, v: setattr(i, "text_size", (v, None)))
+
+        def _on_attached_photo(p):
+            photo_state["path"] = p
+            preview_img.source = p
+            preview_img.reload()
+            photo_status.text = f"Foto lista: {os.path.basename(p)}"
+
+        btn_row = BoxLayout(orientation="horizontal", spacing=dp(6))
+        b_cam = Button(
+            text="SACAR FOTO",
+            background_normal="",
+            background_color=(0.961, 0.722, 0.180, 1),
+            color=(0.043, 0.082, 0.106, 1),
+            font_size="10.5sp",
+            bold=True,
+        )
+        b_cam.bind(on_release=lambda *a: open_camera_capture_modal(self.photos_dir, _on_attached_photo))
+        b_gal = Button(
+            text="GALERIA",
+            background_normal="",
+            background_color=(0.176, 0.831, 0.749, 1),
+            color=(0.043, 0.082, 0.106, 1),
+            font_size="10.5sp",
+            bold=True,
+        )
+        b_gal.bind(on_release=lambda *a: open_gallery_picker_modal(self.photos_dir, _on_attached_photo))
+        btn_row.add_widget(b_cam)
+        btn_row.add_widget(b_gal)
+
+        photo_btns.add_widget(photo_status)
+        photo_btns.add_widget(btn_row)
+        preview_row.add_widget(preview_img)
+        preview_row.add_widget(photo_btns)
+        box.add_widget(preview_row)
 
         in_fisher = TextInput(hint_text="Tu nombre o apodo (Ej: Mati UY)", multiline=False)
         in_species = TextInput(hint_text="Especie (Ej: Corvina Rubia / Dorado)", text="Corvina Rubia", multiline=False)
@@ -1696,21 +1651,34 @@ class RootLayout(BoxLayout):
                 weight_kg=w_kg,
                 length_cm=55,
                 bait=in_bait.text.strip() or "Camaron",
-                comment=in_comment.text.strip() or "Pique registrado desde GPS offline.",
+                comment=in_comment.text.strip() or "Pique registrado desde GPS.",
                 released=1,
+                photo_path=photo_state["path"],
             )
             self.refresh_community_feed()
             modal.dismiss()
 
-        btn_save = Button(
-            text="GUARDAR PIQUE EN BASE OFFLINE",
+        foot_btns = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(42), spacing=dp(8))
+        b_cancel = Button(
+            text="CANCELAR",
+            background_normal="",
+            background_color=(0.14, 0.22, 0.27, 1),
+            color=(0.95, 0.94, 0.91, 1),
+            bold=True,
+        )
+        b_cancel.bind(on_release=modal.dismiss)
+        b_save = Button(
+            text="GUARDAR PIQUE",
             background_normal="",
             background_color=(0.961, 0.722, 0.180, 1),
             color=(0.043, 0.082, 0.106, 1),
             bold=True,
         )
-        btn_save.bind(on_release=_save)
-        box.add_widget(btn_save)
+        b_save.bind(on_release=_save)
+        foot_btns.add_widget(b_cancel)
+        foot_btns.add_widget(b_save)
+        box.add_widget(foot_btns)
+
         modal.add_widget(box)
         modal.open()
 

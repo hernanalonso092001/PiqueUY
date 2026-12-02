@@ -8,15 +8,15 @@ source.include_exts = py,png,jpg,kv,atlas,db,json,ttf
 source.exclude_dirs = .venv,.github,bin,.buildozer,__pycache__
 version = 1.0.0
 
-# Fijamos Python 3.11.5 y Kivy 2.3.0 para que no use Python 3.14 experimental
-requirements = hostpython3==3.11.5,python3==3.11.5,kivy==2.3.0,sqlite3,openssl,certifi
+# Fijamos Python 3.11.5, Kivy 2.3.0 y MapView (OSM/Satelite con cache offline)
+requirements = hostpython3==3.11.5,python3==3.11.5,kivy==2.3.0,kivy-garden.mapview,requests,urllib3,charset-normalizer,idna,sqlite3,openssl,certifi
 
 orientation = portrait
 fullscreen = 0
 icon.filename = assets/icon.png
 presplash.color = #0B151B
 
-android.permissions = INTERNET,ACCESS_NETWORK_STATE,ACCESS_FINE_LOCATION,ACCESS_COARSE_LOCATION,CAMERA
+android.permissions = INTERNET,ACCESS_NETWORK_STATE,ACCESS_FINE_LOCATION,ACCESS_COARSE_LOCATION,CAMERA,READ_MEDIA_IMAGES,READ_EXTERNAL_STORAGE
 
 # Configuración blindada para GitHub Actions + Google Play Store (API 34)
 android.api = 34

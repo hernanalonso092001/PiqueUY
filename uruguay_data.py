@@ -597,7 +597,21 @@ class OfflineDatabase:
                 comment TEXT,
                 released INTEGER,
                 likes INTEGER,
-                time_ago TEXT
+                time_ago TEXT,
+                photo_path TEXT DEFAULT ''
+            )
+        """)
+
+        # Migracion segura si el usuario ya tenia la DB vieja sin photo_path
+        try:
+            cur.execute("ALTER TABLE catches ADD COLUMN photo_path TEXT DEFAULT ''")
+        except Exception:
+            pass
+
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT
             )
         """)
 
@@ -653,14 +667,32 @@ class OfflineDatabase:
             conn.close()
         return res
 
-    def add_catch(self, fisher, spot_id, spot_name, species, weight_kg, length_cm, bait, comment, released=1):
+    def add_catch(self, fisher, spot_id, spot_name, species, weight_kg, length_cm, bait, comment, released=1, photo_path=""):
         conn = self._connect()
         conn.execute("""
             INSERT INTO catches (
                 fisher, spot_id, spot_name, species, weight_kg, length_cm,
-                bait, comment, released, likes, time_ago
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'Recién')
-        """, (fisher, spot_id, spot_name, species, weight_kg, length_cm, bait, comment, released))
+                bait, comment, released, likes, time_ago, photo_path
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'Recien', ?)
+        """, (fisher, spot_id, spot_name, species, weight_kg, length_cm, bait, comment, released, photo_path or ""))
+        conn.commit()
+        if self.mem_conn is None:
+            conn.close()
+
+    def get_setting(self, key, default=""):
+        conn = self._connect()
+        row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+        val = row["value"] if row else default
+        if self.mem_conn is None:
+            conn.close()
+        return val
+
+    def set_setting(self, key, value):
+        conn = self._connect()
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, value or ""),
+        )
         conn.commit()
         if self.mem_conn is None:
             conn.close()
